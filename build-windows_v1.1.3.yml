@@ -1,0 +1,140 @@
+name: Build Windows EXE (TriScreen Presenter)
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Locate project directory
+        id: locate
+        run: |
+          if (Test-Path "triscreen_presenter.py") {
+            "workdir=." | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            Write-Host "Found project files at repository root."
+          } elseif (Test-Path "TriScreen_Presenter_Pro/triscreen_presenter.py") {
+            "workdir=TriScreen_Presenter_Pro" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            Write-Host "Found project files inside TriScreen_Presenter_Pro/ subfolder."
+          } else {
+            Write-Host "Repository files currently found:"
+            Get-ChildItem -Recurse -Depth 2 | Select-Object FullName
+            throw "Missing triscreen_presenter.py! Please upload all extracted files (triscreen_presenter.py, requirements.txt, app_icon.ico, app_icon.png, generate_icon.py) to the repository root."
+          }
+
+      - name: Setup Python 3.12 (x64)
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          architecture: "x64"
+
+      - name: Install dependencies
+        working-directory: ${{ steps.locate.outputs.workdir }}
+        run: |
+          python -m pip install --upgrade pip
+          if (Test-Path "requirements.txt") {
+            python -m pip install --upgrade -r requirements.txt
+          } else {
+            python -m pip install --upgrade "PyQt6>=6.6.0" "PyMuPDF>=1.24.3,<2.0" "python-pptx>=1.0.0" "lxml>=5.0.0" "Pillow>=10.0.0" "pywin32>=306" "pyinstaller>=6.6.0" "pyinstaller-hooks-contrib>=2025.0"
+          }
+
+      - name: Verify syntax and icons
+        working-directory: ${{ steps.locate.outputs.workdir }}
+        run: |
+          python -m py_compile triscreen_presenter.py
+          if (!(Test-Path "app_icon.ico") -or !(Test-Path "app_icon.png")) {
+            if (Test-Path "generate_icon.py") {
+              python generate_icon.py
+            } else {
+              throw "Missing app_icon.ico / app_icon.png and generate_icon.py"
+            }
+          }
+
+      - name: Build One-File EXE
+        working-directory: ${{ steps.locate.outputs.workdir }}
+        run: |
+          $pyArgs = @(
+            "-m", "PyInstaller",
+            "--noconfirm", "--clean", "--noupx",
+            "--name", "TriScreen_Presenter",
+            "--windowed", "--onefile",
+            "--icon", "app_icon.ico",
+            "--add-data", "app_icon.ico;.",
+            "--add-data", "app_icon.png;.",
+            "--collect-data", "pptx",
+            "--hidden-import", "win32com",
+            "--hidden-import", "win32com.client",
+            "--hidden-import", "win32api",
+            "--hidden-import", "win32con",
+            "--hidden-import", "pythoncom",
+            "--hidden-import", "pywintypes",
+            "--hidden-import", "pymupdf",
+            "--hidden-import", "pptx",
+            "--hidden-import", "lxml.etree",
+            "--hidden-import", "lxml._elementpath",
+            "triscreen_presenter.py"
+          )
+          & python @pyArgs
+          if ($LASTEXITCODE -ne 0) { throw "One-File PyInstaller build failed with exit code $LASTEXITCODE" }
+
+      - name: Build One-Dir Bundle (Fast Startup)
+        working-directory: ${{ steps.locate.outputs.workdir }}
+        run: |
+          $pyArgs = @(
+            "-m", "PyInstaller",
+            "--noconfirm", "--clean", "--noupx",
+            "--name", "TriScreen_Presenter_Dir",
+            "--windowed", "--onedir",
+            "--icon", "app_icon.ico",
+            "--add-data", "app_icon.ico;.",
+            "--add-data", "app_icon.png;.",
+            "--collect-data", "pptx",
+            "--hidden-import", "win32com",
+            "--hidden-import", "win32com.client",
+            "--hidden-import", "win32api",
+            "--hidden-import", "win32con",
+            "--hidden-import", "pythoncom",
+            "--hidden-import", "pywintypes",
+            "--hidden-import", "pymupdf",
+            "--hidden-import", "pptx",
+            "--hidden-import", "lxml.etree",
+            "--hidden-import", "lxml._elementpath",
+            "triscreen_presenter.py"
+          )
+          & python @pyArgs
+          if ($LASTEXITCODE -ne 0) { throw "One-Dir PyInstaller build failed with exit code $LASTEXITCODE" }
+
+      - name: Verify Build Outputs
+        working-directory: ${{ steps.locate.outputs.workdir }}
+        run: |
+          $onefile = "dist/TriScreen_Presenter.exe"
+          $onedir = "dist/TriScreen_Presenter_Dir/TriScreen_Presenter_Dir.exe"
+          if (!(Test-Path $onefile)) { throw "Missing $onefile" }
+          if (!(Test-Path $onedir)) { throw "Missing $onedir" }
+          $sz = (Get-Item $onefile).Length
+          if ($sz -lt 5000000) { throw "$onefile size unexpectedly small ($sz bytes)" }
+          Get-Item $onefile, $onedir | Select-Object FullName, @{Name="SizeMB";Expression={[math]::Round($_.Length / 1MB, 2)}}
+
+      - name: Upload One-File EXE
+        uses: actions/upload-artifact@v7
+        with:
+          name: TriScreen_Presenter_OneFile
+          path: ${{ steps.locate.outputs.workdir }}/dist/TriScreen_Presenter.exe
+          if-no-files-found: error
+
+      - name: Upload One-Dir Bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: TriScreen_Presenter_OneDir
+          path: ${{ steps.locate.outputs.workdir }}/dist/TriScreen_Presenter_Dir/
+          if-no-files-found: error
